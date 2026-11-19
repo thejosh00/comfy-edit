@@ -1,6 +1,6 @@
 # comfy-edit — architecture
 
-Last checked against: `7f12463` on 2026-11-13
+Last checked against: `9e8b161` on 2026-11-19
 
 ## Purpose and boundaries
 
@@ -57,9 +57,10 @@ No database, so no migrations.
 
 | Actor | Gets in by | Can | Can't |
 |---|---|---|---|
-| You | Browser on the dev server (`npm run dev`; Vite binds loopback only unless `--host`) | Everything in the UI; browse any directory the server's user can read; save a PNG into any directory it can write | Overwrite a file (`wx`); write a non-PNG or into a subfolder; read a non-image via `/local/file` |
+| You | Browser on the dev server (`npm run dev`; Vite binds loopback only unless `--host`) | Everything in the UI; browse any directory the server's user can read; save a file named `*.png` into any directory it can write (only the name is checked, not the bytes) | Overwrite a file (`wx`); save under a name that doesn't end `.png`, or into a subfolder; read a file without an image extension via `/local/file` |
 | ComfyUI | Answers the proxy | Return any image or error, which the app displays | Reach the browser except through `/comfy/*`; the result's filename only ever goes back to ComfyUI's own `/view`, never to local disk |
 | Another process on this machine | `127.0.0.1:<port>` with no auth | All of the above: list directories, read images, save PNGs | Same limits as you |
+| Another machine on your network | Only if you start Vite with `--host` (the default binds loopback only); no auth | With a non-browser client, all of the above: a request with no `Origin` and no `Sec-Fetch-Site` passes `isCrossSite` (`src/server/requestGuard.ts:23`). The map's other rows describe the same-machine case | Same limits as you |
 | A website you visit | Your browser, cross-origin | Reach everything outside `/comfy/*` and `/local/*` (the app's own static files and Vite's dev endpoints), without reading the responses: Vite answers preflights without `Access-Control-Allow-Origin` | Use `/comfy/*` or `/local/*`: `isCrossSite` (`src/server/requestGuard.ts`) refuses `Sec-Fetch-Site: cross-site`/`same-site`, and without that header a non-GET or a WebSocket handshake with a foreign `Origin`; HTTP gets 403 before the proxy or any route runs, a WebSocket upgrade gets 404 from the proxy's `bypass`. Pass Vite's Host check (a foreign `Host` gets 403), so DNS rebinding is blocked. Not refused: a plain GET from a browser too old to send `Sec-Fetch-Site` (it sends no `Origin` on one either) |
 
 No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment or a local .env file (see `.env.example`).
@@ -69,7 +70,7 @@ No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment 
 | # | Invariant | Enforced by |
 |---|---|---|
 | I1 | `src/core/` imports nothing from the DOM, the network or React | **unenforced:** true by grep at `55b34ac`, but `tsconfig.json` gives every file the DOM lib and there is no import lint rule |
-| I2 | ComfyUI's results are fetched same-origin, through `/comfy/*`, so the canvas is never tainted | `tests/e2e/proxy.spec.ts`: "serves generated images same-origin so the canvas is never tainted" (checks the URL only; the pixel reads in `tests/e2e/us2-transform.spec.ts` would throw if tainted) |
+| I2 | ComfyUI's results are fetched same-origin, through `/comfy/*`, never from ComfyUI directly, so the canvas is never tainted | `tests/e2e/us2-transform.spec.ts`: "AS3: a second run starts from the first result" (with `viewUrl` pointed straight at ComfyUI the run ends in an error and this fails, before any pixel is read). `tests/e2e/proxy.spec.ts`: "serves generated images same-origin so the canvas is never tainted" compares a URL it built itself and cannot fail |
 | I3 | The proxy rewrites `Origin` to the target (ComfyUI 0.31+ refuses others; so does the fake) | `tests/e2e/us2-transform.spec.ts`: "AS2: running replaces the workspace image with the result" (flaky: its first line reads the canvas before the fixture is painted, 3 failures in ~13 runs; the Origin part never failed) |
 | I4 | The WebSocket upgrade reaches ComfyUI as `/ws`, not `/comfy/ws` | `tests/e2e/proxy.spec.ts`: "forwards the websocket upgrade to /ws, not /comfy/ws" |
 | I5 | Completion is decided by polling `/history`; the WebSocket is progress only | `tests/e2e/us2-transform.spec.ts`: "FR-027: the run still completes when the progress channel drops" |
@@ -82,9 +83,9 @@ No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment 
 | I12 | Patching a workflow never mutates the graph and never invents an input | `tests/unit/workflow.test.ts`: "does not mutate the input graph, so consecutive runs cannot accumulate state", "refuses to create an input key that does not already exist" |
 | I13 | Only `type: "output"` images are taken as the result; another prompt's messages are ignored | `tests/unit/comfyEvents.test.ts`: "skips PreviewImage temp outputs and returns the real result", "ignores messages belonging to another prompt" |
 | I14 | Adding a workflow needs no code change; a bad manifest is reported at startup and blocks running | `tests/e2e/workflow-config.spec.ts`: "the new workflow appears and runs, with src/ untouched"; `tests/e2e/us2-transform.spec.ts`: "AS7: a malformed manifest is reported at startup and blocks running" |
-| I15 | `/local/file` and `/local/thumb` serve only images inside the chosen folder | `tests/unit/localFolder.test.ts`: "refuses to escape the root via %s" (5 cases); `tests/e2e/local-folder.spec.ts`: "refuses to escape the chosen folder", "refuses a non-image inside the folder" |
-| I16 | `/local/save` writes only a PNG directly inside the chosen absolute folder, never overwriting | `tests/unit/localFolder.test.ts`: "refuses %s" (6 cases, under resolveSaveTarget); `tests/e2e/save.spec.ts`: "refuses to write outside the chosen folder", "refuses to overwrite, and says which name is taken" |
-| I17 | Symlinks are neither listed nor served | **unenforced:** `listImages` skips them and `/local/file` uses `lstat`, but no test makes a symlink |
+| I15 | `/local/file` and `/local/thumb` serve only paths with an image extension that are, as text, inside the chosen folder (`..` and absolute paths are refused; a symlink can still lead outside, see I17) | `tests/unit/localFolder.test.ts`: "refuses to escape the root via %s" (5 cases); `tests/e2e/local-folder.spec.ts`: "refuses to escape the chosen folder", "refuses a non-image inside the folder" |
+| I16 | `/local/save` writes only to a new `*.png` name directly inside the chosen absolute folder, never overwriting; the bytes are not checked | `tests/unit/localFolder.test.ts`: "refuses %s" (6 cases, under resolveSaveTarget); `tests/e2e/save.spec.ts`: "refuses to write outside the chosen folder", "refuses to overwrite, and says which name is taken" |
+| I17 | Symlinks are not listed; they are followed when serving a thumbnail or file: `/local/thumb` follows a symlinked file, and both routes follow a symlinked directory in the path (`/local/file` refuses only a link as the last path component) | **unenforced; no test:** `listImages` and `listDirs` skip links, but `/local/thumb` never calls `lstat`, `/local/file` calls it on the last component only, and `resolveWithinRoot` compares paths as text |
 | I18 | A request from another website never reaches a `/local/*` route or ComfyUI through `/comfy/*` (HTTP or WebSocket); the check runs before the proxy rewrites `Origin` | `tests/e2e/cross-site.spec.ts`: "a cross-site POST to /comfy/prompt (Sec-Fetch-Site: cross-site) gets 403 and never reaches ComfyUI", "a cross-site POST to /comfy/prompt (a foreign Origin and no Sec-Fetch-Site) gets 403 and never reaches ComfyUI", "a cross-site POST to /local/save (Sec-Fetch-Site: cross-site) gets 403 and writes no file", "a cross-site POST to /local/save (a foreign Origin and no Sec-Fetch-Site) gets 403 and writes no file", "a cross-site WebSocket to /comfy/ws is refused and ComfyUI sees no upgrade"; the decision table in `tests/unit/requestGuard.test.ts` (dev server only: see Unverified for preview) |
 
 ## Decisions
@@ -101,9 +102,9 @@ No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment 
 
 ## How to verify a change
 
-Rung 2 on the verifiability ladder (`~/workspace/architect/VISION.md`), checked 2026-11-09: one command
+Rung 2 on the verifiability ladder (`~/workspace/architect/VISION.md`), checked 2026-11-19: one command
 starts the dev server and the fake ComfyUI (`tests/fake-comfy/server.mjs`) via Playwright's `webServer`
-and drives Chromium, with no GPU and no live ComfyUI. Ports are fixed (5174, 8199) but overridable with
+and drives Chromium (126 tests), with no GPU and no live ComfyUI. Ports are fixed (5174, 8199) but overridable with
 `E2E_APP_PORT`/`E2E_FAKE_PORT` for a second checkout; there is no database, the fake is reset per test.
 Not rung 3: no one-command screenshot/transcript evidence (traces are kept only on failure).
 
@@ -115,6 +116,13 @@ COMFY_LIVE=1 npm run test:e2e:live   # the one @live test; needs a real ComfyUI 
 
 ## Unverified
 
+- Invariants nothing enforces: I1 (no import rule) and I17 (symlinks are followed when serving, so an
+  image outside the chosen folder can be read through a link inside it; seen in a temporary folder on 2026-11-19).
+- Parts of invariants nothing enforces: I15 holds for the path as text only; I16 checks the name, not
+  that the bytes are a PNG; I2's "never tainted" is not tested on its own (results arrive by `fetch`, so a
+  cross-origin one fails to load before the canvas sees it).
+- The `--host` case: seen once by curl to this machine's own network address on 2026-11-19 (200 from
+  `/local/images`); no test covers it and no second machine was used.
 - I18 with a real browser on another site: the tests and curl set `Sec-Fetch-Site`/`Origin` by hand;
   no page on a foreign origin was driven. Chromium's own (same-origin) requests pass, per the rest of the suite.
 - I18 under `vite preview`: checked once by curl on 2026-11-13 (403 on `/comfy/prompt` and `/local/save`,
