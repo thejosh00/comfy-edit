@@ -96,6 +96,25 @@ test.describe('requests from other websites', () => {
     })
   }
 
+  // Paths that only start with /comfy or /local. Vite's proxy used to match its key
+  // with startsWith and strip '/comfy', so /comfyprompt reached ComfyUI's /prompt (R31).
+  for (const path of ['/comfyprompt', '/comfy.x/prompt', '/localx']) {
+    for (const [how, headers] of CROSS_SITE) {
+      test(`a cross-site POST to ${path} (${how}) gets 403 and never reaches ComfyUI`, async ({
+        request,
+      }) => {
+        const res = await request.post(path, {
+          headers: { ...headers, 'Content-Type': 'text/plain' },
+          data: PROMPT,
+        })
+
+        expect(res.status()).toBe(403)
+        expect(await res.text()).toBe(REFUSED)
+        expect(await seenByComfy(request)).toEqual([])
+      })
+    }
+  }
+
   test('a cross-site WebSocket to /comfy/ws is refused and ComfyUI sees no upgrade', async ({
     request,
     baseURL,

@@ -23,7 +23,7 @@ import {
   type DirListing,
   type LocalImage,
 } from '../core/localImages'
-import { CROSS_SITE_MESSAGE, isCrossSite } from './requestGuard'
+import { CROSS_SITE_MESSAGE, isCrossSite, isGuardedPath } from './requestGuard'
 
 /** Enough for a working folder; a picker showing thousands is not usable anyway. */
 const DEFAULT_LIMIT = 500
@@ -316,8 +316,9 @@ export function localFolderPlugin(): Plugin {
     const url = new URL(req.url ?? '/', 'http://localhost')
 
     // First, before any route below and before Vite's proxy (which is mounted
-    // after this plugin's middleware): refuse requests made by other websites.
-    if (/^\/(comfy|local)(\/|$)/.test(url.pathname) && isCrossSite(req)) {
+    // after this plugin's middleware): refuse requests made by other websites, on
+    // any path starting /comfy or /local, so no prefix trick slips past (R31).
+    if (isGuardedPath(url.pathname) && isCrossSite(req)) {
       res.statusCode = 403
       res.setHeader('Content-Type', 'text/plain')
       res.end(CROSS_SITE_MESSAGE)

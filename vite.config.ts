@@ -11,8 +11,10 @@ export default defineConfig(({ mode }) => {
   const targetOrigin = new URL(target).origin
 
   // Same object for `server` and `preview`: `vite preview` ignores server.proxy.
+  // The '^' makes Vite read the key as a RegExp. A plain '/comfy' key is matched
+  // with startsWith, so /comfyprompt would be proxied to ComfyUI's /prompt (R31).
   const proxy: Record<string, ProxyOptions> = {
-    '/comfy': {
+    '^/comfy/': {
       target,
       changeOrigin: true,
       ws: true,

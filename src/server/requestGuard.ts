@@ -9,6 +9,15 @@ import type { IncomingMessage } from 'node:http'
 
 export const CROSS_SITE_MESSAGE = 'Refused: this request came from another website.'
 
+/**
+ * True for any path the guard covers: everything that merely starts with /comfy or
+ * /local, not just /comfy/* and /local/*. A narrower test let a cross-site
+ * POST /comfyprompt through to ComfyUI's /prompt via a prefix-matching proxy (R31).
+ */
+export function isGuardedPath(pathname: string): boolean {
+  return /^\/(comfy|local)/.test(pathname)
+}
+
 /** True when the request comes from a page that is not this server's own. */
 export function isCrossSite(req: Pick<IncomingMessage, 'method' | 'headers'>): boolean {
   // Browsers that send Sec-Fetch-Site say outright where the request came from.
