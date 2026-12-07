@@ -1,6 +1,6 @@
 # comfy-edit — architecture
 
-Last checked against: `b9a0b32` on 2026-12-01
+Last checked against: `cb18390` on 2026-12-07
 
 ## Purpose and boundaries
 
@@ -60,7 +60,7 @@ No database, so no migrations.
 | You | Browser on the dev server (`npm run dev`; Vite binds loopback only unless `--host`) | Everything in the UI; browse any directory the server's user can read; save a file named `*.png` into any directory it can write (only the name is checked, not the bytes) | Overwrite a file (`wx`); save under a name that doesn't end `.png`, or into a subfolder; read a file without an image extension via `/local/file` |
 | ComfyUI | Answers the proxy | Return any image or error, which the app displays | Reach the browser except through `/comfy/*`; the result's filename only ever goes back to ComfyUI's own `/view`, never to local disk |
 | Another process on this machine | `127.0.0.1:<port>` with no auth | All of the above: list directories, read images, save PNGs | Same limits as you |
-| Another machine on your network | Only if you start Vite with `--host` (the default binds loopback only); no auth | With a non-browser client, all of the above: a request with no `Origin` and no `Sec-Fetch-Site` passes `isCrossSite` (`src/server/requestGuard.ts:23`). The map's other rows describe the same-machine case | Same limits as you |
+| Another machine on your network | Only if you start Vite with `--host` (the default binds loopback only); no auth | With a non-browser client, all of the above: a request with no `Origin` and no `Sec-Fetch-Site` passes `isCrossSite` (`src/server/requestGuard.ts:32`). The map's other rows describe the same-machine case | Same limits as you |
 | A website you visit | Your browser, cross-origin | Reach everything whose path does not start `/comfy` or `/local` (the app's own static files and Vite's dev endpoints), without reading the responses: Vite answers preflights without `Access-Control-Allow-Origin` | Use any path starting `/comfy` or `/local` (`/comfyprompt` and `/localx` included): `isCrossSite` (`src/server/requestGuard.ts`) refuses `Sec-Fetch-Site: cross-site`/`same-site`, and without that header a non-GET or a WebSocket handshake with a foreign `Origin`; HTTP gets 403 before the proxy or any route runs, a WebSocket upgrade gets 404 from the proxy's `bypass`. Pass Vite's Host check (a foreign `Host` gets 403), so DNS rebinding is blocked. Not refused: a plain GET from a browser too old to send `Sec-Fetch-Site` (it sends no `Origin` on one either) |
 
 No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment or a local .env file (see `.env.example`).
@@ -98,14 +98,14 @@ No secrets: there are no tokens or keys; `COMFY_URL` comes from the environment 
 - 2026-08-21/22 · Folder choices kept in `localStorage` · reopen where you were · commits `8814bfe`, `09fc354`. **Drift:** `specs/001-comfy-edit/plan.md`, `specs/001-comfy-edit/research.md` D3 and `README.md` say nothing is persisted; still true of images and history
 - 2026-11-07 · R9: a run belongs to its image, lock at the click, deadline on every fetch, Cancel sends `/interrupt`, warn over unsaved results · commits `8684eb1`..`55b34ac`. **Drift:** `/interrupt` is not in `specs/001-comfy-edit/contracts/comfyui-api.md`
 - 2026-11-13 · R17: refuse cross-site requests on `/comfy/*` and `/local/*` by `Sec-Fetch-Site`, else `Origin` against `Host`; the `Origin` rewrite stays, so the check sits ahead of it · any site could queue a workflow or save a file · commit `7f12463`
-- 2026-12-01 · R31: the guard covers any path starting `/comfy` or `/local`, and the proxy key is `^/comfy/` · Vite matched the plain `/comfy` key with `startsWith`, so a cross-site `POST /comfyprompt` reached ComfyUI's `/prompt` · branch `architect/R31-comfy-edit-cross-site-guard`
+- 2026-12-01 · R31: the guard covers any path starting `/comfy` or `/local`, and the proxy key is `^/comfy/` · Vite matched the plain `/comfy` key with `startsWith`, so a cross-site `POST /comfyprompt` reached ComfyUI's `/prompt` · commit `cb18390`
 - Drift, scope: `specs/001-comfy-edit/plan.md` lists seven core modules and four UI components; there are now 13 modules in `src/core/` and 8 components plus the `useEditor` hook in `src/ui/`
 
 ## How to verify a change
 
 Rung 2 on the verifiability ladder (`~/workspace/architect/VISION.md`), checked 2026-11-19: one command
 starts the dev server and the fake ComfyUI (`tests/fake-comfy/server.mjs`) via Playwright's `webServer`
-and drives Chromium (126 tests), with no GPU and no live ComfyUI. Ports are fixed (5174, 8199) but overridable with
+and drives Chromium (132 tests in 14 files, `npx playwright test --list --grep-invert @live`), with no GPU and no live ComfyUI. Ports are fixed (5174, 8199) but overridable with
 `E2E_APP_PORT`/`E2E_FAKE_PORT` for a second checkout; there is no database, the fake is reset per test.
 Not rung 3: no one-command screenshot/transcript evidence (traces are kept only on failure).
 
