@@ -14,6 +14,7 @@ import {
   comfyWsUrl,
   fetchImageBlob,
   getHistory,
+  getQueue,
   interruptRun,
   queuePrompt,
   uploadImage,
@@ -26,6 +27,13 @@ const POLL_INTERVAL_MS = 1500
  * on completion, so a dropped request is retried rather than waited out.
  */
 const POLL_FETCH_TIMEOUT_MS = 15_000
+/**
+ * Consecutive failed polls after which ComfyUI is treated as gone. One dropped
+ * request is noise; three in a row (~5s) means the tunnel or the server is down.
+ */
+export const MAX_CONSECUTIVE_POLL_FAILURES = 3
+export const LOST_CONTACT_MESSAGE = 'Lost contact with ComfyUI'
+export const JOB_GONE_MESSAGE = 'ComfyUI no longer has this job (restarted?)'
 
 export type RunArgs = {
   canvasBlob: Blob
@@ -44,17 +52,20 @@ export type RunArgs = {
 
 export type RunResult = { blob: Blob; promptId: string; seed: number }
 
-const sleep = (ms: number, signal: AbortSignal) =>
+/**
+ * Wait between polls. `wake` ends the wait early — used when the socket closes,
+ * so a vanished ComfyUI is noticed sooner. It never decides anything itself.
+ */
+const sleep = (ms: number, signal: AbortSignal, wake?: { fire: (() => void) | null }) =>
   new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        resolve()
-      },
-      { once: true },
-    )
+    const done = () => {
+      clearTimeout(timer)
+      if (wake) wake.fire = null
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    if (wake) wake.fire = done
+    signal.addEventListener('abort', done, { once: true })
   })
 
 /**
@@ -95,11 +106,15 @@ export async function runWorkflow(
 
   let queueing = false
   let queuedId: string | null = null
+  const wake: { fire: (() => void) | null } = { fire: null }
 
   const cleanup = () => {
     try {
       // A frame still in transit must not repaint a run that has ended.
-      if (socket) socket.onmessage = null
+      if (socket) {
+        socket.onmessage = null
+        socket.onclose = null
+      }
       socket?.close()
     } catch {
       /* already gone */
@@ -134,9 +149,12 @@ export async function runWorkflow(
       socket.onerror = () => {
         /* cosmetic channel; the poll carries on */
       }
+      // A close may mean ComfyUI went away: poll now rather than at the next tick.
+      // The poll, not the socket, still decides the outcome (I5).
+      socket.onclose = () => wake.fire?.()
     }
 
-    const image = await pollUntilDone(promptId, signal, () => state, push)
+    const image = await pollUntilDone(promptId, signal, () => state, push, wake)
     const blob = await fetchImageBlob(image, signal)
     signal.throwIfAborted()
 
@@ -161,19 +179,54 @@ export async function runWorkflow(
   }
 }
 
-/** Poll /history until the run reaches a terminal state or `signal` fires. */
-async function pollUntilDone(
+const describe = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/**
+ * Poll /history until the run reaches a terminal state or `signal` fires.
+ *
+ * Fails early, instead of waiting out the deadline, when ComfyUI is plainly gone:
+ * MAX_CONSECUTIVE_POLL_FAILURES polls in a row failed, or the prompt is in neither
+ * /history nor /queue (ComfyUI restarted and forgot it).
+ */
+export async function pollUntilDone(
   promptId: string,
   signal: AbortSignal,
   read: () => RunState,
   push: (s: RunState) => void,
+  wake?: { fire: (() => void) | null },
+  pollIntervalMs = POLL_INTERVAL_MS,
 ): Promise<OutputImageRef> {
+  let failures = 0
+  let lastError = ''
+
   for (;;) {
     signal.throwIfAborted()
 
     const poll = AbortSignal.any([signal, AbortSignal.timeout(POLL_FETCH_TIMEOUT_MS)])
-    const json = await getHistory(promptId, poll).catch(() => null)
+    let json: unknown = null
+    let missing = false
+    try {
+      json = await getHistory(promptId, poll)
+      if (!hasEntry(json, promptId)) {
+        const queue = await getQueue(poll)
+        if (!queue.running.includes(promptId) && !queue.pending.includes(promptId)) {
+          // The job may have finished between the two requests; ask history once more.
+          json = await getHistory(promptId, poll)
+          missing = !hasEntry(json, promptId)
+        }
+      }
+      failures = 0
+    } catch (e) {
+      signal.throwIfAborted()
+      failures += 1
+      lastError = describe(e)
+      if (failures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+        throw new ComfyApiError(`${LOST_CONTACT_MESSAGE} (last error: ${lastError})`)
+      }
+    }
     signal.throwIfAborted()
+    if (missing) throw new ComfyApiError(JOB_GONE_MESSAGE)
+
     if (json) {
       const next = applyHistory(read(), json, promptId)
       if (isTerminal(next)) {
@@ -193,6 +246,10 @@ async function pollUntilDone(
     const current = read()
     if (current.phase === 'error') throw new ComfyApiError(current.error ?? 'The workflow failed.')
 
-    await sleep(POLL_INTERVAL_MS, signal)
+    await sleep(pollIntervalMs, signal, wake)
   }
+}
+
+function hasEntry(json: unknown, promptId: string): boolean {
+  return !!json && typeof json === 'object' && promptId in (json as Record<string, unknown>)
 }

@@ -38,6 +38,7 @@ const DEFAULT_CONFIG = {
   dropWsAfter: null, // number -> close the socket after N messages
   neverComplete: false, // queue the job but never finish it (timeout testing)
   stall: null, // string -> requests whose path starts with this are held, never answered
+  down: false, // true -> behave as a stopped server: every connection is dropped unanswered
 }
 let config = { ...DEFAULT_CONFIG }
 
@@ -220,6 +221,11 @@ const server = createServer(async (req, res) => {
     return json(res, 403, { error: `origin not allowed: ${req.headers.origin}` })
   }
 
+  if (config.down && !path.startsWith('/__test/')) {
+    req.socket.destroy()
+    return
+  }
+
   if (config.stall && !path.startsWith('/__test/') && path.startsWith(config.stall)) {
     stalled.add(res)
     res.on('close', () => stalled.delete(res))
@@ -248,6 +254,8 @@ const server = createServer(async (req, res) => {
   if (path === '/__test/config' && req.method === 'POST') {
     const body = JSON.parse((await readBody(req)).toString() || '{}')
     config = { ...config, ...body }
+    // A stopped server takes its open sockets down with it.
+    if (config.down) for (const ws of sockets) ws.terminate()
     return json(res, 200, { ok: true, config })
   }
 
@@ -368,6 +376,15 @@ const server = createServer(async (req, res) => {
     return
   }
 
+  if (path === '/queue') {
+    // ComfyUI's shape: each entry is [number, prompt_id, prompt, extra, outputs].
+    const entry = (job, i) => [i, job.promptId, {}, {}, []]
+    return json(res, 200, {
+      queue_running: pending ? [entry(pending, 0)] : [],
+      queue_pending: waiting.map((job, i) => entry(job, i + 1)),
+    })
+  }
+
   if (path.startsWith('/history/')) {
     const id = path.slice('/history/'.length)
     // Empty object with HTTP 200 while queued or running — never a 404.
@@ -398,7 +415,7 @@ server.on('upgrade', (req, socket, head) => {
   process.stderr.write(`[fake-comfy] UPGRADE ${pathname} origin=${req.headers.origin ?? '-'}\n`)
   seen.push(`UPGRADE ${pathname}`)
   // If this ever logs /comfy/ws, the Vite proxy rewrite is not applying to upgrades.
-  if (pathname !== '/ws' || !originAllowed(req)) {
+  if (pathname !== '/ws' || !originAllowed(req) || config.down) {
     socket.destroy()
     return
   }

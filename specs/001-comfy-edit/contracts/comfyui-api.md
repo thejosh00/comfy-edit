@@ -141,6 +141,21 @@ scope for v1 — an explicit cut, recorded in research.md D5.
 Polled every 1500 ms until terminal or until the bounded wait expires (`RUN_TIMEOUT_MS`, default
 300 000, overridden to 15 000 in E2E). This poll — not the WebSocket — decides that a run finished.
 
+Three failed polls in a row end the run with "Lost contact with ComfyUI (last error: …)"; one success
+resets the count. When the entry is absent, the poll also reads `GET /queue` (below); a prompt in
+neither `/history` nor the queue is one a restarted ComfyUI forgot, and the run ends with "ComfyUI no
+longer has this job (restarted?)". A WebSocket close may bring the next poll forward, nothing more.
+
+---
+
+## 4a. `GET /queue` — is the job still held?
+
+```json
+{ "queue_running": [[0, "<prompt_id>", {}, {}, []]], "queue_pending": [[1, "<prompt_id>", {}, {}, []]] }
+```
+
+Each entry is an array; the prompt id is element 1. Read only when `/history` has no entry.
+
 ---
 
 ## 5. `GET /view?filename=&subfolder=&type=output` — fetch the result
@@ -165,7 +180,7 @@ Used only by Playwright's `webServer` to know the fake has bound its port. Conte
 | Endpoint | Purpose |
 |---|---|
 | `POST /__test/reset` | clear uploads, history, and config — called in `beforeEach` |
-| `POST /__test/config` | `{ mode: 'instant' \| 'stepped', steps, protocol: 'progress' \| 'progress_state', completion: 'execution_success' \| 'legacy_null', failWith?, dropWsAfter? }` |
+| `POST /__test/config` | `{ mode: 'instant' \| 'stepped', steps, protocol: 'progress' \| 'progress_state', completion: 'execution_success' \| 'legacy_null', failWith?, dropWsAfter?, down? }` — `down: true` drops every connection and socket, as a stopped server would |
 | `POST /__test/advance` | emit exactly one more progress step |
 
 `stepped` mode is what removes sleeps from the progress test: the server emits nothing until the test

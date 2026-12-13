@@ -94,6 +94,23 @@ export async function getHistory(promptId: string, signal?: AbortSignal): Promis
   return res.json()
 }
 
+export type QueueSnapshot = { running: string[]; pending: string[] }
+
+/**
+ * Which prompts ComfyUI still holds. Each queue entry is an array whose second
+ * element is the prompt id.
+ */
+export async function getQueue(signal?: AbortSignal): Promise<QueueSnapshot> {
+  const res = await fetch(`${COMFY_BASE}/queue`, { signal })
+  if (!res.ok) throw new ComfyApiError(`Queue request failed (${res.status})`)
+  const body = (await res.json()) as { queue_running?: unknown; queue_pending?: unknown }
+  const ids = (list: unknown): string[] =>
+    Array.isArray(list)
+      ? list.flatMap((item) => (Array.isArray(item) && typeof item[1] === 'string' ? [item[1]] : []))
+      : []
+  return { running: ids(body.queue_running), pending: ids(body.queue_pending) }
+}
+
 /**
  * Ask ComfyUI to stop a run. Naming the prompt means a run that has already ended
  * cannot take someone else's job down with it; with no id it stops whatever is
